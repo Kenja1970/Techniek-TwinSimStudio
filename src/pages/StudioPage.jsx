@@ -4,9 +4,11 @@ import SimulationCanvas from "../components/canvas/SimulationCanvas.jsx";
 import BottleneckPanel from "../components/studio/BottleneckPanel.jsx";
 import InventoryPanel from "../components/studio/InventoryPanel.jsx";
 import PropertiesPanel from "../components/studio/PropertiesPanel.jsx";
+import ExperimentPanel from "../components/studio/ExperimentPanel.jsx";
 import SmartObjectPalette from "../components/studio/SmartObjectPalette.jsx";
 import StudioToolbar from "../components/studio/StudioToolbar.jsx";
 import TimelineView from "../components/studio/TimelineView.jsx";
+import TimeSlider from "../components/studio/TimeSlider.jsx";
 import StudioWalkthrough from "../components/walkthrough/StudioWalkthrough.jsx";
 import { SCENARIOS } from "../data/scenarioLibrary.js";
 import { createSmartObject } from "../data/smartObjects.js";
@@ -62,6 +64,7 @@ export default function StudioPage({
   const [connectSource, setConnectSource] = useState(null);
   const [isAnimating, setIsAnimating] = useState(false);
   const [animationTime, setAnimationTime] = useState(0);
+  const [playbackSpeed, setPlaybackSpeed] = useState(1);
 
   const activeTokens = useMemo(() => {
     const rows = lastResults?.metrics?.timeline || [];
@@ -252,7 +255,7 @@ export default function StudioPage({
     let frame = 0;
     const tick = () => {
       setAnimationTime((time) => {
-        const next = Math.min(lastResults.runDuration, time + 6);
+        const next = Math.min(lastResults.runDuration, time + 6 * playbackSpeed);
         if (next >= lastResults.runDuration) setIsAnimating(false);
         return next;
       });
@@ -260,7 +263,18 @@ export default function StudioPage({
     };
     frame = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(frame);
-  }, [isAnimating, lastResults?.runDuration]);
+  }, [isAnimating, lastResults?.runDuration, playbackSpeed]);
+
+  function scrubTo(value) {
+    setIsAnimating(false);
+    setAnimationTime(Math.max(0, Math.min(lastResults?.runDuration || 0, value)));
+  }
+
+  function togglePlayback() {
+    if (!lastResults) return;
+    if (!isAnimating && animationTime >= (lastResults.runDuration || 0)) setAnimationTime(0);
+    setIsAnimating((value) => !value);
+  }
 
   const runStatusLabel = lastResults?.metrics?.eventLimitHit
     ? `Run capped at ${lastResults.metrics.processedEvents} events`
@@ -321,6 +335,22 @@ export default function StudioPage({
               canvasRef={canvasRef}
               activeTokens={activeTokens}
             />
+            <TimeSlider
+              time={animationTime}
+              duration={lastResults?.runDuration || scenario.simulation?.runDuration || 0}
+              warmup={lastResults?.warmup || scenario.simulation?.warmupPeriod || 0}
+              isPlaying={isAnimating}
+              speed={playbackSpeed}
+              settings={scenario.simulation}
+              hasResult={Boolean(lastResults)}
+              onScrub={scrubTo}
+              onTogglePlay={togglePlayback}
+              onSpeed={setPlaybackSpeed}
+              onReset={() => {
+                setAnimationTime(0);
+                setIsAnimating(false);
+              }}
+            />
           </div>
           <PropertiesPanel
             scenario={scenario}
@@ -338,6 +368,7 @@ export default function StudioPage({
         <BottleneckPanel result={lastResults} />
         <TimelineView result={lastResults} />
       </div>
+      <ExperimentPanel scenario={scenario} />
       <StudioWalkthrough />
     </div>
   );

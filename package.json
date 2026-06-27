@@ -1,15 +1,16 @@
 {
   "name": "techniek-twinsim-studio",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Local-first digital-twin and token-based discrete event simulation studio for manufacturing, logistics, and engineering production queues.",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build && node scripts/publish-site.js",
-    "verify": "npm run build && npm run validate:scenarios && npm run smoke",
+    "verify": "npm run build && npm run validate:scenarios && npm run smoke && npm run validate:engine",
     "preview": "vite preview",
     "validate:scenarios": "node scripts/validate-scenarios.js",
+    "validate:engine": "node scripts/validate-engine.js",
     "smoke": "node scripts/smoke-check.js"
   },
   "dependencies": {

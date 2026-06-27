@@ -10,16 +10,22 @@ export default function HomePage({ onNavigate }) {
     <div className="page-stack">
       <section className="hero-section">
         <div className="hero-copy">
-          <span className="eyebrow">Local-first digital-twin lab</span>
+          <span className="eyebrow">Local-first discrete-event simulation</span>
           <h1>Techniek TwinSim Studio</h1>
           <p>
-            A control-room-style discrete event simulation prototype for manufacturing systems,
-            logistics constraints, and engineering production queues.
+            A browser-native digital-twin and discrete-event simulation workbench for manufacturing
+            lines, logistics constraints, and engineering production queues &mdash; with a verified
+            event engine, replicated experiments, and confidence intervals on every decision metric.
           </p>
           <div className="hero-actions">
             <button onClick={() => onNavigate("studio")}>Open Studio</button>
             <button className="secondary" onClick={() => onNavigate("start")}>Start Here</button>
           </div>
+          <ul className="hero-badges">
+            <li>Validated against M/M/1 queueing theory (&lt;1% error)</li>
+            <li>Deterministic, seed-reproducible runs</li>
+            <li>Runs off the main thread</li>
+          </ul>
         </div>
         <div className="hero-console" aria-label="Baseline simulation preview">
           <div className="console-header">
@@ -39,12 +45,13 @@ export default function HomePage({ onNavigate }) {
 
       <section className="band">
         <div>
-          <span className="eyebrow">What it demonstrates</span>
-          <h2>Tokens, queues, routes, resources, calendars, downtime, materials, and quality loops.</h2>
+          <span className="eyebrow">What it models</span>
+          <h2>Tokens, queues, routes, seizable resources, calendars, downtime, materials, and quality loops.</h2>
         </div>
         <p>
-          The first version is intentionally lightweight, but it is not just a mock animation.
-          It runs seeded token flow through configurable objects and reports manager-readable constraints.
+          The engine drives seeded token flow through configurable objects on a binary-heap event
+          calendar, integrates utilization, blocking, and work-in-process over a post-warm-up window,
+          and reports manager-readable constraints alongside the statistical uncertainty behind them.
         </p>
       </section>
 

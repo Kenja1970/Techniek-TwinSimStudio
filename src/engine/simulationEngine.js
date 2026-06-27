@@ -1,4 +1,6 @@
-import { chance, clampProbability, createRng, sampleDistribution } from "./random.js";
+import { chance, clampProbability, createStreams, sampleDistribution } from "./random.js";
+import { EVENT_PRIORITY, EventQueue } from "./eventQueue.js";
+import { createResourcePools, releaseAll, requirementsFor, trySeizeAll } from "./resources.js";
 import { isWithinCalendar, nextCalendarOpen } from "./time.js";
 
 const PROCESS_TYPES = new Set([
@@ -79,6 +81,7 @@ function createStationState(objects) {
       id: object.id,
       label: object.label,
       type: object.type,
+      capacity: objectCapacity(object),
       queue: [],
       active: [],
       busyTime: 0,
@@ -120,15 +123,39 @@ function makeMetrics(scenario, settings = {}) {
   };
 }
 
+/**
+ * Run one replication of a scenario. Single source of truth for the engine.
+ *
+ * Engine characteristics:
+ * - Binary-heap future-event set with deterministic (time, class, sequence)
+ *   ordering.
+ * - Independent random substreams per stochastic source for reproducibility and
+ *   common random numbers.
+ * - Time-integrated station accounting (utilization / blocked / idle / down sum
+ *   to the observation window), with optional warm-up truncation.
+ * - Stochastic arrival processes, seizable resource pools, and Little's Law
+ *   instrumentation.
+ */
 export function runSimulation(scenarioInput, options = {}) {
   const scenario = clone(scenarioInput);
   const settings = { ...(scenario.simulation || {}), ...(options.settings || {}) };
   const runDuration = Number(options.durationOverride || settings.runDuration || 960);
+  const warmup = Math.max(0, Number(options.warmup ?? settings.warmupPeriod ?? 0));
+  const observationWindow = Math.max(Number.EPSILON, runDuration - warmup);
   const eventLimit = Number(options.eventLimit || 5000);
-  const rng = createRng(settings.seed || 12345);
+  const seed = settings.seed || 12345;
+  const streams = createStreams(seed);
+  const routingStream = (id) => streams.stream(`routing:${id}`);
+  const serviceStream = (id) => streams.stream(`service:${id}`);
+  const qualityStream = (id) => streams.stream(`quality:${id}`);
+  const downtimeStream = (id) => streams.stream(`downtime:${id}`);
+  const arrivalStream = (id) => streams.stream(`arrival:${id}`);
+
   const objects = new Map((scenario.objects || []).map((object) => [object.id, object]));
   const routes = routeMap(scenario.connectors || []);
   const stationState = createStationState(scenario.objects || []);
+  const pools = createResourcePools(scenario.resources || []);
+  const arrivalCounters = new Map();
   const materials = new Map(
     (scenario.materials || []).map((material) => [
       material.id,
@@ -142,15 +169,18 @@ export function runSimulation(scenarioInput, options = {}) {
     ])
   );
   const metrics = makeMetrics(scenario, settings);
-  const events = [];
+  const queue = new EventQueue();
   const blocked = [];
   let clock = 0;
+  let accountClock = 0;
+  let wipLevel = 0;
+  let wipIntegral = 0;
   let tokenSerial = 0;
+  let arrivalsInWindow = 0;
 
   function schedule(time, type, payload = {}) {
     if (!Number.isFinite(time) || time > runDuration * 2) return;
-    events.push({ time: Math.max(0, time), type, payload });
-    events.sort((a, b) => a.time - b.time);
+    queue.push(Math.max(0, time), type, payload, EVENT_PRIORITY[type] ?? 5);
   }
 
   function pushEvent(type, detail = {}) {
@@ -159,6 +189,40 @@ export function runSimulation(scenarioInput, options = {}) {
 
   function stationMetrics(id) {
     return stationState[id];
+  }
+
+  // --- Time-integrated accounting -----------------------------------------
+  // Advance every station's state-time integrals and the system WIP integral
+  // from `accountClock` to `target`, crediting only the part of the interval
+  // that falls inside the post-warm-up observation window.
+  function advanceAccounting(target) {
+    const from = accountClock;
+    const to = target;
+    if (to <= from) return;
+    const windowStart = Math.max(from, warmup);
+    const windowEnd = Math.min(to, runDuration);
+    const dt = windowEnd - windowStart;
+    if (dt > 0) {
+      for (const state of Object.values(stationState)) {
+        const cap = Math.max(1, state.capacity);
+        if (state.down) {
+          state.downtimeTime += dt;
+          continue;
+        }
+        const busyFraction = Math.min(1, state.active.length / cap);
+        state.busyTime += busyFraction * dt;
+        const freeFraction = 1 - busyFraction;
+        if (freeFraction > 0) {
+          if (state.queue.length > 0) state.blockedTime += freeFraction * dt;
+          else state.idleTime += freeFraction * dt;
+        }
+      }
+      for (const pool of pools.values()) {
+        pool.busyTimeIntegral += pool.utilizationFraction * dt;
+      }
+      wipIntegral += wipLevel * dt;
+    }
+    accountClock = to;
   }
 
   function recordTimeline(token, object, type, start, end) {
@@ -232,7 +296,6 @@ export function runSimulation(scenarioInput, options = {}) {
   function blockForMaterial(object, token, tokenType) {
     blocked.push({ objectId: object.id, token, tokenType, since: clock });
     metrics.stockoutCount += 1;
-    stationMetrics(object.id).blockedTime += 1;
     for (const requirement of aggregateRequirements(object, tokenType, [token])) {
       const material = materials.get(requirement.materialId);
       if (material) {
@@ -256,15 +319,20 @@ export function runSimulation(scenarioInput, options = {}) {
   }
 
   function nextObjectId(fromId, token) {
-    const connector = pickConnector(routes.get(fromId) || [], token, rng);
+    const connector = pickConnector(routes.get(fromId) || [], token, routingStream(fromId));
     return connector?.to || null;
   }
 
   function completeToken(token, object) {
     token.completedAt = clock;
     token.exitObjectId = object.id;
-    metrics.throughput += object.type === "scrapSink" ? 0 : 1;
-    if (object.type === "scrapSink") metrics.scrapCount += 1;
+    wipLevel = Math.max(0, wipLevel - 1);
+    const counts = clock >= warmup;
+    if (object.type !== "scrapSink") {
+      if (counts) metrics.throughput += 1;
+    } else if (counts) {
+      metrics.scrapCount += 1;
+    }
     metrics.completedTokens.push(token);
     recordTimeline(token, object, "exit", clock, clock);
     pushEvent("token_exit", { tokenId: token.id, objectId: object.id });
@@ -285,6 +353,13 @@ export function runSimulation(scenarioInput, options = {}) {
     enqueueAtObject(targetId, token);
   }
 
+  function retryResourceBlockedStations() {
+    for (const object of objects.values()) {
+      const state = stationState[object.id];
+      if (state && state.queue.length > 0 && !state.down) startProcessing(object.id);
+    }
+  }
+
   function startProcessing(objectId) {
     const object = objects.get(objectId);
     const state = stationMetrics(objectId);
@@ -303,7 +378,8 @@ export function runSimulation(scenarioInput, options = {}) {
       return;
     }
 
-    const capacity = objectCapacity(object);
+    const capacity = state.capacity;
+    const resourceReqs = requirementsFor(object);
     while (state.active.length < capacity && state.queue.length) {
       const batchEnabled = Boolean(object.properties?.batchEnabled || object.type === "batchProcessor");
       const batchSize = batchEnabled ? Number(object.properties?.batchSize || 4) : 1;
@@ -317,18 +393,24 @@ export function runSimulation(scenarioInput, options = {}) {
         }
       }
 
-      const batch = state.queue.splice(0, batchEnabled ? Math.min(batchSize, state.queue.length) : 1);
-      const tokenType = scenario.tokenTypes.find((type) => type.id === batch[0].productType);
-      if (!hasMaterials(object, tokenType, batch)) {
+      const previewSize = batchEnabled ? Math.min(batchSize, state.queue.length) : 1;
+      const preview = state.queue.slice(0, previewSize);
+      const tokenType = scenario.tokenTypes.find((type) => type.id === preview[0].productType);
+      if (!hasMaterials(object, tokenType, preview)) {
+        const batch = state.queue.splice(0, previewSize);
         for (const token of batch) blockForMaterial(object, token, tokenType);
         continue;
       }
+      // Seize required resources atomically; if unavailable, stay queued and
+      // wait for a release (the station is recorded as resource-blocked).
+      if (!trySeizeAll(pools, resourceReqs)) break;
+
+      const batch = state.queue.splice(0, previewSize);
       consumeMaterials(object, tokenType, batch);
-      const duration = Math.max(0.1, sampleDistribution(objectProcessSpec(object, tokenType), rng));
+      const duration = Math.max(0.1, sampleDistribution(objectProcessSpec(object, tokenType), serviceStream(objectId)));
       const end = clock + duration;
-      const activity = { tokens: batch, startedAt: clock, endsAt: end };
+      const activity = { tokens: batch, startedAt: clock, endsAt: end, requirements: resourceReqs };
       state.active.push(activity);
-      state.busyTime += duration;
       if (batch.length > 1) state.batches += 1;
       for (const token of batch) {
         recordTimeline(token, object, "process", clock, end);
@@ -358,28 +440,30 @@ export function runSimulation(scenarioInput, options = {}) {
       return;
     }
     state.active = state.active.filter((item) => item !== activity);
+    releaseAll(pools, activity.requirements || []);
     state.completed += activity.tokens.length;
     const tokenType = scenario.tokenTypes.find((type) => type.id === activity.tokens[0].productType);
     const failureProbability = Number(object.properties?.failureProbability ?? tokenType?.failureProbability ?? 0);
     const scrapProbability = Number(object.properties?.scrapProbability ?? tokenType?.scrapProbability ?? 0.2);
     const reworkProbability = Number(object.properties?.reworkProbability ?? tokenType?.reworkProbability ?? 0.6);
+    const qStream = qualityStream(objectId);
 
     for (const token of activity.tokens) {
       token.qualityState = "passed";
-      if (failureProbability > 0 && chance(failureProbability, rng)) {
+      if (failureProbability > 0 && chance(failureProbability, qStream)) {
         state.failures += 1;
         token.qualityState = "failed";
-        if (chance(scrapProbability, rng)) {
+        if (chance(scrapProbability, qStream)) {
           const scrapConnector = (routes.get(objectId) || []).find((connector) => connector.type === "scrap");
           if (scrapConnector) {
             enqueueAtObject(scrapConnector.to, token);
             continue;
           }
         }
-        if (chance(reworkProbability, rng)) {
+        if (chance(reworkProbability, qStream)) {
           const reworkConnector = (routes.get(objectId) || []).find((connector) => connector.type === "rework");
           if (reworkConnector) {
-            metrics.reworkCount += 1;
+            if (clock >= warmup) metrics.reworkCount += 1;
             enqueueAtObject(reworkConnector.to, token);
             continue;
           }
@@ -389,11 +473,14 @@ export function runSimulation(scenarioInput, options = {}) {
       routeFrom(objectId, token);
     }
     startProcessing(objectId);
+    if ((activity.requirements || []).length) retryResourceBlockedStations();
   }
 
   function createToken(tokenType) {
     tokenSerial += 1;
     metrics.tokenCount += 1;
+    wipLevel += 1;
+    if (clock >= warmup) arrivalsInWindow += 1;
     return {
       id: `T${String(tokenSerial).padStart(4, "0")}`,
       label: `${tokenType.label || tokenType.id} ${tokenSerial}`,
@@ -405,14 +492,18 @@ export function runSimulation(scenarioInput, options = {}) {
     };
   }
 
+  function interArrival(tokenType) {
+    if (tokenType.arrivalDistribution) {
+      return Math.max(0, sampleDistribution(tokenType.arrivalDistribution, arrivalStream(tokenType.id)));
+    }
+    return Number(tokenType.arrivalInterval || 60);
+  }
+
   function scheduleArrivals() {
     for (const tokenType of scenario.tokenTypes || []) {
-      const interval = Number(tokenType.arrivalInterval || 60);
-      const maxTokens = Number(tokenType.maxTokens || 10);
       const first = Number(tokenType.firstArrival || 0);
-      for (let i = 0; i < maxTokens; i += 1) {
-        schedule(first + i * interval, "arrival", { tokenTypeId: tokenType.id });
-      }
+      arrivalCounters.set(tokenType.id, 0);
+      schedule(first, "arrival", { tokenTypeId: tokenType.id });
     }
   }
 
@@ -427,13 +518,14 @@ export function runSimulation(scenarioInput, options = {}) {
         });
       }
       if (downtime.randomEnabled && downtime.mtbf) {
-        let t = sampleDistribution({ distribution: "exponential", mean: Number(downtime.mtbf) }, rng);
+        const dStream = downtimeStream(object.id);
+        let t = sampleDistribution({ distribution: "exponential", mean: Number(downtime.mtbf) }, dStream);
         while (t < runDuration) {
           schedule(t, "downtime_start", {
             objectId: object.id,
             duration: Number(downtime.mttr || 30)
           });
-          t += sampleDistribution({ distribution: "exponential", mean: Number(downtime.mtbf) }, rng);
+          t += sampleDistribution({ distribution: "exponential", mean: Number(downtime.mtbf) }, dStream);
         }
       }
     }
@@ -444,17 +536,26 @@ export function runSimulation(scenarioInput, options = {}) {
   schedule(0, "snapshot");
 
   let processed = 0;
-  while (events.length && processed < eventLimit) {
-    const event = events.shift();
-    if (event.time > runDuration) break;
+  while (!queue.isEmpty() && processed < eventLimit) {
+    const peeked = queue.peek();
+    if (peeked.time > runDuration) break;
+    advanceAccounting(peeked.time);
+    const event = queue.pop();
     clock = event.time;
     processed += 1;
 
     if (event.type === "arrival") {
       const tokenType = scenario.tokenTypes.find((type) => type.id === event.payload.tokenTypeId);
-      if (!tokenType) continue;
-      const token = createToken(tokenType);
-      enqueueAtObject(tokenType.sourceId, token);
+      if (tokenType) {
+        const count = (arrivalCounters.get(tokenType.id) || 0) + 1;
+        arrivalCounters.set(tokenType.id, count);
+        const token = createToken(tokenType);
+        enqueueAtObject(tokenType.sourceId, token);
+        const maxTokens = Number(tokenType.maxTokens ?? 10);
+        if (count < maxTokens) {
+          schedule(clock + interArrival(tokenType), "arrival", { tokenTypeId: tokenType.id });
+        }
+      }
     }
     if (event.type === "process_complete") {
       completeActivity(event.payload.objectId, event.payload.activity);
@@ -475,7 +576,6 @@ export function runSimulation(scenarioInput, options = {}) {
       const state = stationMetrics(event.payload.objectId);
       if (state) {
         state.down = true;
-        state.downtimeTime += Number(event.payload.duration || 0);
         schedule(clock + Number(event.payload.duration || 0), "downtime_end", { objectId: event.payload.objectId });
         pushEvent("downtime_start", { objectId: event.payload.objectId });
       }
@@ -496,23 +596,32 @@ export function runSimulation(scenarioInput, options = {}) {
 
   metrics.processedEvents = processed;
   metrics.eventLimit = eventLimit;
-  metrics.eventLimitHit = processed >= eventLimit && Boolean(events[0] && events[0].time <= runDuration);
+  metrics.eventLimitHit = processed >= eventLimit && Boolean(!queue.isEmpty() && queue.peek().time <= runDuration);
 
+  const flushTo = metrics.eventLimitHit ? clock : runDuration;
+  advanceAccounting(flushTo);
   clock = Math.min(clock, runDuration);
   updateWipSnapshot();
 
+  const accountedWindow = Math.max(Number.EPSILON, Math.min(flushTo, runDuration) - warmup);
   const stationMetricsList = Object.values(stationState).map((state) => {
-    const utilization = runDuration ? Math.min(1, state.busyTime / runDuration) : 0;
+    const accounted = Math.max(Number.EPSILON, state.busyTime + state.idleTime + state.blockedTime + state.downtimeTime);
+    const utilization = Math.min(1, Math.max(0, state.busyTime / accounted));
     return {
       id: state.id,
       label: state.label,
       type: state.type,
+      capacity: state.capacity,
       completed: state.completed,
       utilization,
+      blockedFraction: Math.min(1, Math.max(0, state.blockedTime / accounted)),
+      idleFraction: Math.min(1, Math.max(0, state.idleTime / accounted)),
+      downtimeFraction: Math.min(1, Math.max(0, state.downtimeTime / accounted)),
       queueLength: state.queue.length,
       maxQueue: state.maxQueue,
       busyTime: state.busyTime,
-      idleTime: Math.max(0, runDuration - state.busyTime - state.downtimeTime),
+      idleTime: state.idleTime,
+      blockedTime: state.blockedTime,
       downtimeTime: state.downtimeTime,
       failures: state.failures,
       batches: state.batches
@@ -521,14 +630,40 @@ export function runSimulation(scenarioInput, options = {}) {
   const bottleneck = [...stationMetricsList]
     .filter((station) => PROCESS_TYPES.has(station.type))
     .sort((a, b) => b.utilization + b.maxQueue / 100 - (a.utilization + a.maxQueue / 100))[0];
-  const cycleTimes = metrics.completedTokens.map((token) => (token.completedAt || clock) - token.createdAt);
+
+  const completedInWindow = metrics.completedTokens.filter((token) => (token.completedAt ?? clock) >= warmup);
+  const cycleTimes = completedInWindow.map((token) => (token.completedAt || clock) - token.createdAt);
   const averageCycleTime = cycleTimes.length
     ? cycleTimes.reduce((sum, value) => sum + value, 0) / cycleTimes.length
     : 0;
 
+  const timeAvgWip = wipIntegral / accountedWindow;
+  const departureRate = metrics.throughput / accountedWindow;
+  const arrivalRate = arrivalsInWindow / accountedWindow;
+  const predictedWip = departureRate * averageCycleTime;
+  const littleLaw = {
+    timeAverageWip: timeAvgWip,
+    departureRate,
+    arrivalRate,
+    averageCycleTime,
+    predictedWip,
+    relativeError: timeAvgWip > 0 ? Math.abs(predictedWip - timeAvgWip) / timeAvgWip : 0
+  };
+
+  const resourceMetrics = [...pools.values()].map((pool) => ({
+    id: pool.id,
+    name: pool.name,
+    capacity: pool.capacity,
+    utilization: accountedWindow ? Math.min(1, pool.busyTimeIntegral / accountedWindow) : 0,
+    seizeCount: pool.seizeCount,
+    costPerHour: pool.costPerHour
+  }));
+
   return {
     scenarioName: scenario.scenarioName,
     runDuration,
+    warmup,
+    observationWindow,
     completedAt: new Date().toISOString(),
     settings,
     clock,
@@ -536,8 +671,11 @@ export function runSimulation(scenarioInput, options = {}) {
       ...metrics,
       averageCycleTime,
       wip: metrics.wipTrend.at(-1)?.wip || 0,
+      timeAverageWip: timeAvgWip,
+      littleLaw,
       bottleneck,
       stationMetrics: stationMetricsList,
+      resources: resourceMetrics,
       materials: [...materials.values()].map((material) => ({
         id: material.id,
         name: material.name,

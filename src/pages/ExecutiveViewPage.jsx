@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { MetricsCharts } from "../components/charts/MetricsCharts.jsx";
 import BottleneckPanel from "../components/studio/BottleneckPanel.jsx";
+import ExperimentPanel from "../components/studio/ExperimentPanel.jsx";
 import InventoryPanel from "../components/studio/InventoryPanel.jsx";
 import { executiveInterpretation } from "../utils/analysis.js";
 import { buildExecutiveWhatIfComparisons, buildSeedRobustnessSummary } from "../utils/whatIf.js";
@@ -66,8 +67,13 @@ export default function ExecutiveViewPage({ activeScenario, lastResults, runScen
       <section className="executive-interpretation">
         <span className="eyebrow">What this means</span>
         <p>{executiveInterpretation(result)}</p>
-        <small>ROI estimates and executive report export are reserved for later refinement.</small>
+        <small>
+          Single-run KPIs above are one sample. Use the replication panel below for decision-grade
+          confidence intervals.
+        </small>
       </section>
+
+      <ExperimentPanel scenario={activeScenario} />
 
       {seedRobustness && (
         <section className="robustness-section" aria-labelledby="robustness-heading">
