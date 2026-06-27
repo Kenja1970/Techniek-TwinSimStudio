@@ -1,4 +1,6 @@
+import { Fragment } from "react";
 import { CONNECTOR_TYPES } from "../../data/connectorTypes.js";
+import { objectEditorFields } from "../../data/smartObjects.js";
 
 function clampNumber(value, min, max) {
   const lower = Number.isFinite(Number(min)) ? Number(min) : undefined;
@@ -34,10 +36,12 @@ export default function PropertiesPanel({
   onUpdateObject,
   onUpdateConnector,
   onDelete,
-  onDuplicate
+  onDuplicate,
+  onStartConnect
 }) {
   const object = selected?.type === "object" ? scenario.objects.find((item) => item.id === selected.id) : null;
   const connector = selected?.type === "connector" ? scenario.connectors.find((item) => item.id === selected.id) : null;
+  const fields = object ? objectEditorFields(object) : [];
 
   return (
     <aside className="studio-panel properties-panel">
@@ -56,25 +60,42 @@ export default function PropertiesPanel({
             <span>Type</span>
             <input value={object.type} readOnly />
           </label>
-          <NumberField label="Capacity" value={object.properties?.capacity} onChange={(value) => onUpdateObject(object.id, { properties: { ...object.properties, capacity: value } })} />
-          <NumberField label="Failure probability" value={object.properties?.failureProbability} step={0.01} max={1} onChange={(value) => onUpdateObject(object.id, { properties: { ...object.properties, failureProbability: value } })} />
-          <NumberField label="Rework probability" value={object.properties?.reworkProbability} step={0.01} max={1} onChange={(value) => onUpdateObject(object.id, { properties: { ...object.properties, reworkProbability: value } })} />
-          <NumberField label="Scrap probability" value={object.properties?.scrapProbability} step={0.01} max={1} onChange={(value) => onUpdateObject(object.id, { properties: { ...object.properties, scrapProbability: value } })} />
-          <label className="check-row">
-            <input
-              type="checkbox"
-              checked={Boolean(object.properties?.batchEnabled)}
-              onChange={(event) => onUpdateObject(object.id, { properties: { ...object.properties, batchEnabled: event.target.checked } })}
-            />
-            <span>Batch enabled</span>
-          </label>
-          {object.properties?.batchEnabled && (
-            <>
-              <NumberField label="Batch size" value={object.properties.batchSize || 4} onChange={(value) => onUpdateObject(object.id, { properties: { ...object.properties, batchSize: value } })} />
-              <NumberField label="Max batch wait" value={object.properties.maxBatchWait || 60} onChange={(value) => onUpdateObject(object.id, { properties: { ...object.properties, maxBatchWait: value } })} />
-            </>
-          )}
+          {fields.map((field) => {
+            if (field.kind === "batch") {
+              return (
+                <Fragment key={field.key}>
+                  <label className="check-row">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(object.properties?.batchEnabled)}
+                      onChange={(event) => onUpdateObject(object.id, { properties: { ...object.properties, batchEnabled: event.target.checked } })}
+                    />
+                    <span>{field.label}</span>
+                  </label>
+                  {object.properties?.batchEnabled && (
+                    <>
+                      <NumberField label="Batch size" value={object.properties.batchSize || 4} onChange={(value) => onUpdateObject(object.id, { properties: { ...object.properties, batchSize: value } })} />
+                      <NumberField label="Max batch wait" value={object.properties.maxBatchWait || 60} onChange={(value) => onUpdateObject(object.id, { properties: { ...object.properties, maxBatchWait: value } })} />
+                    </>
+                  )}
+                </Fragment>
+              );
+            }
+            const isProbability = field.kind === "probability";
+            return (
+              <NumberField
+                key={field.key}
+                label={field.label}
+                value={object.properties?.[field.key]}
+                step={isProbability ? 0.01 : field.step || 1}
+                min={field.min ?? 0}
+                max={isProbability ? 1 : field.max}
+                onChange={(value) => onUpdateObject(object.id, { properties: { ...object.properties, [field.key]: value } })}
+              />
+            );
+          })}
           <div className="button-row">
+            <button onClick={() => onStartConnect?.(object.id)}>Connect from here</button>
             <button onClick={onDuplicate}>Duplicate</button>
             <button className="danger" onClick={onDelete}>Delete</button>
           </div>
@@ -98,7 +119,7 @@ export default function PropertiesPanel({
           <NumberField label="Route priority" value={connector.priority || 1} onChange={(value) => onUpdateConnector(connector.id, { priority: value })} />
           <NumberField label="Probability" value={connector.probability ?? 1} step={0.05} max={1} onChange={(value) => onUpdateConnector(connector.id, { probability: value })} />
           <label>
-            <span>Condition placeholder</span>
+            <span>Routing condition</span>
             <input value={connector.condition || "any"} onChange={(event) => onUpdateConnector(connector.id, { condition: event.target.value })} />
           </label>
           <button className="danger" onClick={onDelete}>Delete connector</button>

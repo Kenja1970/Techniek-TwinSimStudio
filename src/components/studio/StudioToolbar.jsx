@@ -16,7 +16,10 @@ export default function StudioToolbar({
   onExportResults,
   onUndo,
   onRedo,
-  onConnect
+  onConnect,
+  onCancelConnect,
+  canConnect,
+  connecting
 }) {
   return (
     <section className="studio-toolbar">
@@ -37,7 +40,19 @@ export default function StudioToolbar({
         <button onClick={onPause}>{isAnimating ? "Pause" : "Resume"}</button>
         <button onClick={onStep}>Step</button>
         <button onClick={onReset}>Reset</button>
-        <button onClick={onConnect}>Connect</button>
+        <button
+          onClick={connecting ? onCancelConnect : onConnect}
+          disabled={!connecting && !canConnect}
+          title={
+            connecting
+              ? "Cancel the connection in progress"
+              : canConnect
+                ? "Connect the selected object to a target (then click the target)"
+                : "Select an object first, then click Connect (or use the + port on a node)"
+          }
+        >
+          {connecting ? "Cancel connect" : "Connect"}
+        </button>
         <button disabled={!canUndo} onClick={onUndo}>Undo</button>
         <button disabled={!canRedo} onClick={onRedo}>Redo</button>
         <button onClick={onExportScenario}>Export JSON</button>

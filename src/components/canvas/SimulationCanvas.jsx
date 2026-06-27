@@ -8,6 +8,8 @@ export default function SimulationCanvas({
   onSelect,
   connectSource,
   onConnectTarget,
+  onStartConnect,
+  onCancelConnect,
   canvasRef,
   activeTokens = [],
   viewport
@@ -37,13 +39,19 @@ export default function SimulationCanvas({
 
   return (
     <section
-      className={`studio-canvas ${isPanning ? "panning" : ""}`}
+      className={`studio-canvas ${isPanning ? "panning" : ""} ${connectSource ? "connecting" : ""}`}
       ref={(node) => {
         setNodeRef(node);
         canvasRef.current = node;
       }}
       onPointerDown={handlePointerDown}
     >
+      {connectSource && (
+        <div className="connect-banner" onPointerDown={(event) => event.stopPropagation()}>
+          <span>Click a target object to connect</span>
+          <button type="button" onClick={onCancelConnect}>Cancel</button>
+        </div>
+      )}
       <div
         className="canvas-viewport"
         style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})` }}
@@ -63,6 +71,7 @@ export default function SimulationCanvas({
             connectSource={connectSource}
             onSelect={onSelect}
             onConnectTarget={onConnectTarget}
+            onStartConnect={onStartConnect}
           />
         ))}
         {activeTokens.map((token) => (
@@ -88,7 +97,7 @@ export default function SimulationCanvas({
       </div>
 
       <p className="canvas-hint" aria-hidden="true">
-        Drag empty space or middle-mouse to pan &middot; scroll to zoom
+        Drag empty space or middle-mouse to pan &middot; scroll to zoom &middot; click a node&rsquo;s + port, then a target, to connect
       </p>
     </section>
   );

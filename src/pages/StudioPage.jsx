@@ -199,6 +199,16 @@ export default function StudioPage({
     if (selected?.type === "object") setConnectSource(selected.id);
   }
 
+  function startConnectorFrom(id) {
+    if (!id) return;
+    setSelected({ id, type: "object" });
+    setConnectSource(id);
+  }
+
+  function cancelConnector() {
+    setConnectSource(null);
+  }
+
   function finishConnector(targetId) {
     if (!connectSource || connectSource === targetId) return;
     const connector = {
@@ -328,6 +338,9 @@ export default function StudioPage({
         onUndo={undo}
         onRedo={redo}
         onConnect={startConnector}
+        onCancelConnect={cancelConnector}
+        canConnect={selected?.type === "object"}
+        connecting={Boolean(connectSource)}
       />
 
       <input ref={fileInputRef} className="hidden-input" type="file" accept="application/json" onChange={importScenario} />
@@ -348,6 +361,8 @@ export default function StudioPage({
               onSelect={handleSelect}
               connectSource={connectSource}
               onConnectTarget={finishConnector}
+              onStartConnect={startConnectorFrom}
+              onCancelConnect={cancelConnector}
               canvasRef={canvasRef}
               activeTokens={activeTokens}
               viewport={viewport}
@@ -376,6 +391,7 @@ export default function StudioPage({
             onUpdateConnector={updateConnector}
             onDelete={deleteSelected}
             onDuplicate={duplicateSelected}
+            onStartConnect={startConnectorFrom}
           />
         </div>
       </DndContext>
