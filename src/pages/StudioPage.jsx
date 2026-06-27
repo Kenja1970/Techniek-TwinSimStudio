@@ -14,6 +14,7 @@ import { SCENARIOS } from "../data/scenarioLibrary.js";
 import { createSmartObject } from "../data/smartObjects.js";
 import { CURRENT_SCHEMA_VERSION, migrateScenario } from "../engine/scenarioMigrations.js";
 import { formatSimTime } from "../engine/time.js";
+import { useCanvasViewport } from "../hooks/useCanvasViewport.js";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts.js";
 import { useScenarioState } from "../hooks/useScenarioState.js";
 import { downloadJson, downloadResultsCsv, slugify } from "../utils/export.js";
@@ -59,6 +60,19 @@ export default function StudioPage({
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }));
   const canvasRef = useRef(null);
   const fileInputRef = useRef(null);
+  const viewport = useCanvasViewport(canvasRef);
+  const zoom = viewport.view.zoom;
+
+  // Canvas node drags happen inside a scaled container: divide the pointer
+  // transform by the zoom so the node tracks the cursor 1:1 on screen. Palette
+  // drags originate outside the canvas and are left unscaled.
+  const zoomDragModifier = useMemo(
+    () => ({ active, transform }) => {
+      if (active?.data?.current?.source !== "canvas") return transform;
+      return { ...transform, x: transform.x / zoom, y: transform.y / zoom };
+    },
+    [zoom]
+  );
   const { scenario, setScenario, loadScenario, undo, redo, canUndo, canRedo } = useScenarioState(activeScenario);
   const [selected, setSelected] = useState(null);
   const [connectSource, setConnectSource] = useState(null);
@@ -98,8 +112,10 @@ export default function StudioPage({
     if (source === "palette" && event.over?.id === "studio-canvas") {
       const rect = canvasRef.current?.getBoundingClientRect();
       const translated = event.active.rect.current.translated || event.active.rect.current.initial;
-      const x = Math.max(12, Math.round((translated?.left || 180) - (rect?.left || 0)));
-      const y = Math.max(12, Math.round((translated?.top || 180) - (rect?.top || 0)));
+      const screenX = (translated?.left || 180) - (rect?.left || 0);
+      const screenY = (translated?.top || 180) - (rect?.top || 0);
+      const x = Math.max(12, Math.round((screenX - viewport.view.x) / zoom));
+      const y = Math.max(12, Math.round((screenY - viewport.view.y) / zoom));
       const object = createSmartObject(
         event.active.data.current.objectType,
         event.active.data.current.label,
@@ -117,8 +133,8 @@ export default function StudioPage({
           object.id === objectId
             ? {
                 ...object,
-                x: Math.max(0, Math.round(Number(object.x || 0) + event.delta.x)),
-                y: Math.max(0, Math.round(Number(object.y || 0) + event.delta.y))
+                x: Math.max(0, Math.round(Number(object.x || 0) + event.delta.x / zoom)),
+                y: Math.max(0, Math.round(Number(object.y || 0) + event.delta.y / zoom))
               }
             : object
         )
@@ -316,7 +332,7 @@ export default function StudioPage({
 
       <input ref={fileInputRef} className="hidden-input" type="file" accept="application/json" onChange={importScenario} />
 
-      <DndContext sensors={sensors} onDragEnd={handleDragEnd}>
+      <DndContext sensors={sensors} onDragEnd={handleDragEnd} modifiers={[zoomDragModifier]}>
         <div className="studio-layout">
           <SmartObjectPalette />
           <div className="canvas-column">
@@ -334,6 +350,7 @@ export default function StudioPage({
               onConnectTarget={finishConnector}
               canvasRef={canvasRef}
               activeTokens={activeTokens}
+              viewport={viewport}
             />
             <TimeSlider
               time={animationTime}
