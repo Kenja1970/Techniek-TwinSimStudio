@@ -210,3 +210,30 @@ export function clampProbability(probability = 0) {
 export function chance(probability = 0, rng = createRng()) {
   return rng.next() < clampProbability(probability);
 }
+
+/**
+ * Fit a simple distribution spec from observed samples (screening / what-if only).
+ * Prefers constant when variance is negligible; otherwise lognormal from log-moments.
+ */
+export function fitEmpiricalDistribution(samples = []) {
+  const values = samples.filter((value) => Number.isFinite(value) && value > 0).sort((a, b) => a - b);
+  if (!values.length) return { distribution: "constant", value: 1 };
+  if (values.length === 1) return { distribution: "constant", value: values[0] };
+  const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+  const variance =
+    values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / Math.max(1, values.length - 1);
+  if (variance < 1e-6) return { distribution: "constant", value: mean };
+  const logs = values.map(Math.log);
+  const logMean = logs.reduce((sum, value) => sum + value, 0) / logs.length;
+  const logVar =
+    logs.reduce((sum, value) => sum + (value - logMean) ** 2, 0) / Math.max(1, logs.length - 1);
+  if (logVar < 1e-6) return { distribution: "constant", value: mean };
+  return {
+    distribution: "lognormal",
+    mean: Math.exp(logMean + logVar / 2),
+    stdDev: Math.sqrt((Math.exp(logVar) - 1) * Math.exp(2 * logMean + logVar)),
+    sampleCount: values.length,
+    sampleMin: values[0],
+    sampleMax: values.at(-1)
+  };
+}

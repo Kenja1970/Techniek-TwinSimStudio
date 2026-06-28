@@ -1295,3 +1295,26 @@ p {
     flex-basis: 100%;
   }
 }
+
+.panel-card {
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.panel-note {
+  color: var(--muted);
+  font-size: 0.92rem;
+  margin: 0.35rem 0 0.75rem;
+}
+
+.compare-delta {
+  margin-top: 0.75rem;
+  font-weight: 600;
+}
+
+.ci-table.compact .ci-row {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  font-size: 0.85rem;
+}

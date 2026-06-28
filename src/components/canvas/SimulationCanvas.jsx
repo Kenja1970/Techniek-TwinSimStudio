@@ -97,7 +97,7 @@ export default function SimulationCanvas({
       </div>
 
       <p className="canvas-hint" aria-hidden="true">
-        Drag empty space or middle-mouse to pan &middot; scroll to zoom &middot; click a node&rsquo;s + port, then a target, to connect
+        Drag empty space or middle-mouse to pan &middot; scroll or Ctrl+&plus;/&minus;/0 to zoom &middot; nodes snap to 16px grid &middot; click a node&rsquo;s + port, then a target, to connect
       </p>
     </section>
   );

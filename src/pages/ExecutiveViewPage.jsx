@@ -4,6 +4,7 @@ import BottleneckPanel from "../components/studio/BottleneckPanel.jsx";
 import ExperimentPanel from "../components/studio/ExperimentPanel.jsx";
 import InventoryPanel from "../components/studio/InventoryPanel.jsx";
 import { executiveInterpretation } from "../utils/analysis.js";
+import { downloadExecutiveReport, printExecutiveReport } from "../utils/executiveReport.js";
 import { buildExecutiveWhatIfComparisons, buildSeedRobustnessSummary } from "../utils/whatIf.js";
 
 function formatSigned(value, digits = 0, unit = "") {
@@ -71,6 +72,20 @@ export default function ExecutiveViewPage({ activeScenario, lastResults, runScen
           Single-run KPIs above are one sample. Use the replication panel below for decision-grade
           confidence intervals.
         </small>
+        <div className="button-row compact" style={{ marginTop: "0.75rem" }}>
+          <button type="button" onClick={() => downloadExecutiveReport(activeScenario, result)}>
+            Download executive report
+          </button>
+          <button type="button" className="ghost" onClick={() => printExecutiveReport(activeScenario, result)}>
+            Print / Save PDF
+          </button>
+        </div>
+        {result.metrics.costSummary && (
+          <p style={{ marginTop: "0.75rem" }}>
+            Estimated operating cost (screening): $
+            {Number(result.metrics.costSummary.totalOperatingCost || 0).toFixed(0)}
+          </p>
+        )}
       </section>
 
       <ExperimentPanel scenario={activeScenario} />

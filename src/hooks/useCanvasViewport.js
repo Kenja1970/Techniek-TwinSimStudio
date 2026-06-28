@@ -52,6 +52,30 @@ export function useCanvasViewport(canvasRef) {
   const zoomOut = useCallback(() => centeredZoom(1 / BUTTON_STEP), [centeredZoom]);
   const reset = useCallback(() => setView({ zoom: 1, x: 0, y: 0 }), []);
 
+  // Ctrl/Cmd +/-/0 keyboard zoom (ignored while typing in form fields).
+  useEffect(() => {
+    const isTypingTarget = (target) => {
+      const tag = target?.tagName?.toLowerCase();
+      return tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable;
+    };
+    const onKeyDown = (event) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      if (isTypingTarget(event.target)) return;
+      if (event.key === "=" || event.key === "+") {
+        event.preventDefault();
+        zoomIn();
+      } else if (event.key === "-" || event.key === "_") {
+        event.preventDefault();
+        zoomOut();
+      } else if (event.key === "0") {
+        event.preventDefault();
+        reset();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [zoomIn, zoomOut, reset]);
+
   const fit = useCallback(
     (objects = []) => {
       const rect = canvasRef.current?.getBoundingClientRect();

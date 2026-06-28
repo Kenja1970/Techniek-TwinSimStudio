@@ -5,6 +5,7 @@ import BottleneckPanel from "../components/studio/BottleneckPanel.jsx";
 import InventoryPanel from "../components/studio/InventoryPanel.jsx";
 import PropertiesPanel from "../components/studio/PropertiesPanel.jsx";
 import ExperimentPanel from "../components/studio/ExperimentPanel.jsx";
+import ScenarioComparePanel from "../components/studio/ScenarioComparePanel.jsx";
 import SmartObjectPalette from "../components/studio/SmartObjectPalette.jsx";
 import StudioToolbar from "../components/studio/StudioToolbar.jsx";
 import TimelineView from "../components/studio/TimelineView.jsx";
@@ -18,6 +19,12 @@ import { useCanvasViewport } from "../hooks/useCanvasViewport.js";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts.js";
 import { useScenarioState } from "../hooks/useScenarioState.js";
 import { downloadJson, downloadResultsCsv, slugify } from "../utils/export.js";
+
+const SNAP_GRID = 16;
+
+function snapToGrid(value) {
+  return Math.max(0, Math.round(value / SNAP_GRID) * SNAP_GRID);
+}
 
 function createBlankScenario() {
   const now = new Date().toISOString();
@@ -114,8 +121,8 @@ export default function StudioPage({
       const translated = event.active.rect.current.translated || event.active.rect.current.initial;
       const screenX = (translated?.left || 180) - (rect?.left || 0);
       const screenY = (translated?.top || 180) - (rect?.top || 0);
-      const x = Math.max(12, Math.round((screenX - viewport.view.x) / zoom));
-      const y = Math.max(12, Math.round((screenY - viewport.view.y) / zoom));
+      const x = snapToGrid(Math.max(12, (screenX - viewport.view.x) / zoom));
+      const y = snapToGrid(Math.max(12, (screenY - viewport.view.y) / zoom));
       const object = createSmartObject(
         event.active.data.current.objectType,
         event.active.data.current.label,
@@ -133,8 +140,8 @@ export default function StudioPage({
           object.id === objectId
             ? {
                 ...object,
-                x: Math.max(0, Math.round(Number(object.x || 0) + event.delta.x / zoom)),
-                y: Math.max(0, Math.round(Number(object.y || 0) + event.delta.y / zoom))
+                x: snapToGrid(Math.max(0, Number(object.x || 0) + event.delta.x / zoom)),
+                y: snapToGrid(Math.max(0, Number(object.y || 0) + event.delta.y / zoom))
               }
             : object
         )
@@ -402,6 +409,7 @@ export default function StudioPage({
         <TimelineView result={lastResults} />
       </div>
       <ExperimentPanel scenario={scenario} />
+      <ScenarioComparePanel scenario={scenario} result={lastResults} />
       <StudioWalkthrough />
     </div>
   );

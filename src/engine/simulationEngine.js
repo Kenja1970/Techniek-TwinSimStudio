@@ -88,6 +88,7 @@ function createStationState(objects) {
       idleTime: 0,
       downtimeTime: 0,
       blockedTime: 0,
+      offShiftTime: 0,
       completed: 0,
       failures: 0,
       batches: 0,
@@ -203,10 +204,18 @@ export function runSimulation(scenarioInput, options = {}) {
     const windowEnd = Math.min(to, runDuration);
     const dt = windowEnd - windowStart;
     if (dt > 0) {
+      const sampleClock = windowStart + dt / 2;
       for (const state of Object.values(stationState)) {
+        const object = objects.get(state.id);
+        const calendar = object ? objectCalendar(object, scenario) : {};
+        const onShift = object ? isWithinCalendar(sampleClock, calendar, settings) : true;
         const cap = Math.max(1, state.capacity);
         if (state.down) {
           state.downtimeTime += dt;
+          continue;
+        }
+        if (!onShift) {
+          state.offShiftTime += dt;
           continue;
         }
         const busyFraction = Math.min(1, state.active.length / cap);
@@ -605,7 +614,10 @@ export function runSimulation(scenarioInput, options = {}) {
 
   const accountedWindow = Math.max(Number.EPSILON, Math.min(flushTo, runDuration) - warmup);
   const stationMetricsList = Object.values(stationState).map((state) => {
-    const accounted = Math.max(Number.EPSILON, state.busyTime + state.idleTime + state.blockedTime + state.downtimeTime);
+    const accounted = Math.max(
+      Number.EPSILON,
+      state.busyTime + state.idleTime + state.blockedTime + state.downtimeTime + state.offShiftTime
+    );
     const utilization = Math.min(1, Math.max(0, state.busyTime / accounted));
     return {
       id: state.id,
@@ -617,12 +629,14 @@ export function runSimulation(scenarioInput, options = {}) {
       blockedFraction: Math.min(1, Math.max(0, state.blockedTime / accounted)),
       idleFraction: Math.min(1, Math.max(0, state.idleTime / accounted)),
       downtimeFraction: Math.min(1, Math.max(0, state.downtimeTime / accounted)),
+      offShiftFraction: Math.min(1, Math.max(0, state.offShiftTime / accounted)),
       queueLength: state.queue.length,
       maxQueue: state.maxQueue,
       busyTime: state.busyTime,
       idleTime: state.idleTime,
       blockedTime: state.blockedTime,
       downtimeTime: state.downtimeTime,
+      offShiftTime: state.offShiftTime,
       failures: state.failures,
       batches: state.batches
     };
@@ -659,6 +673,29 @@ export function runSimulation(scenarioInput, options = {}) {
     costPerHour: pool.costPerHour
   }));
 
+  const objectById = new Map((scenario.objects || []).map((object) => [object.id, object]));
+  const stationOperatingCost = stationMetricsList.reduce((sum, station) => {
+    const costPerHour = Number(objectById.get(station.id)?.properties?.costPerHour || 0);
+    return sum + (station.busyTime / 60) * costPerHour;
+  }, 0);
+  const resourceOperatingCost = resourceMetrics.reduce(
+    (sum, pool) => sum + pool.utilization * pool.capacity * (accountedWindow / 60) * pool.costPerHour,
+    0
+  );
+  const tokenCostPerUnit = Number(settings.tokenCostPerUnit || 0);
+  const materialCostPerUnit = completedInWindow.reduce((sum, token) => {
+    const tokenType = scenario.tokenTypes?.find((type) => type.id === token.productType);
+    return sum + Number(tokenType?.unitCost || 0);
+  }, 0);
+  const costSummary = {
+    stationOperatingCost,
+    resourceOperatingCost,
+    materialCostPerUnit,
+    tokenCostPerUnit: tokenCostPerUnit * completedInWindow.length,
+    totalOperatingCost:
+      stationOperatingCost + resourceOperatingCost + materialCostPerUnit + tokenCostPerUnit * completedInWindow.length
+  };
+
   return {
     scenarioName: scenario.scenarioName,
     runDuration,
@@ -676,6 +713,7 @@ export function runSimulation(scenarioInput, options = {}) {
       bottleneck,
       stationMetrics: stationMetricsList,
       resources: resourceMetrics,
+      costSummary,
       materials: [...materials.values()].map((material) => ({
         id: material.id,
         name: material.name,
